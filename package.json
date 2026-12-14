@@ -1,0 +1,40 @@
+{
+  "name": "mzimport",
+  "version": "0.1.0",
+  "description": "Mozhi package template initializer - scaffold mz, mz+rust, mz+py, mz+cpp, mz+js and more",
+  "type": "module",
+  "license": "Apache-2.0",
+  "bin": {
+    "mzimport": "src/index.js"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node src/index.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "mozhi",
+    "mz",
+    "mzx",
+    "template",
+    "scaffold",
+    "cli",
+    "package"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mozhi-cb/mzimport.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mozhi-cb/mzimport/issues"
+  },
+  "homepage": "https://github.com/mozhi-cb/mzimport#readme"
+}
