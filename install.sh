@@ -1,25 +1,25 @@
 #!/usr/bin/env sh
-# mzimport installer
+# mpi installer (Mozhi Package Init)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/mozhi-cb/mzimport/main/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --version v0.1.0
+#   curl -fsSL .../install.sh | sh -s -- --version v0.2.0
 #
 # Options:
 #   --version vX.Y.Z   Install a specific version (default: latest)
 #   --system           Install to /usr/local/bin (requires write permission)
 #   --prefix DIR       Install to DIR/bin
-#   --uninstall        Remove installed mzimport binary
+#   --uninstall        Remove installed mpi binary
 #   -h, --help         Show help
 #
 # Environment:
-#   MZIMPORT_VERSION       Same as --version
-#   MZIMPORT_INSTALL_DIR   Same as --prefix (bin dir = $MZIMPORT_INSTALL_DIR/bin)
+#   MPI_VERSION            Same as --version (MZIMPORT_VERSION also accepted)
+#   MPI_INSTALL_DIR        Same as --prefix (MZIMPORT_INSTALL_DIR also accepted) (bin dir = $MZIMPORT_INSTALL_DIR/bin)
 #   NO_COLOR               Disable colored output
 
 set -eu
 
 REPO="mozhi-cb/mzimport"
-BINARY="mzimport"
+BINARY="mpi"
 
 # --- colors ---
 if [ "${NO_COLOR:-}" = "1" ] || [ "${NO_COLOR:-}" = "true" ] || [ ! -t 1 ]; then
@@ -41,7 +41,7 @@ die()   { err "$*"; exit 1; }
 
 usage() {
   cat <<'EOF'
-mzimport installer
+mpi installer
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/mozhi-cb/mzimport/main/install.sh | sh
@@ -55,9 +55,9 @@ Options:
   -h, --help         Show this help
 
 Environment:
-  MZIMPORT_VERSION      Version to install (e.g. v0.1.0)
-  MZIMPORT_INSTALL_DIR  Install prefix (bin dir = $MZIMPORT_INSTALL_DIR/bin)
-  NO_COLOR              Disable colored output
+  MPI_VERSION       Version to install (e.g. v0.2.0)
+  MPI_INSTALL_DIR   Install prefix (bin dir = $MPI_INSTALL_DIR/bin)
+  NO_COLOR          Disable colored output
 EOF
 }
 
@@ -68,8 +68,8 @@ need_cmd() {
 }
 
 # --- args ---
-VERSION="${MZIMPORT_VERSION:-}"
-PREFIX="${MZIMPORT_INSTALL_DIR:-}"
+VERSION="${MPI_VERSION:-${MZIMPORT_VERSION:-}}"
+PREFIX="${MPI_INSTALL_DIR:-${MZIMPORT_INSTALL_DIR:-}}"
 SYSTEM=0
 UNINSTALL=0
 
@@ -138,8 +138,10 @@ esac
 
 if [ "$OS" = "windows" ]; then
   ASSET="${BINARY}-${OS}-${ARCH}.exe"
+  LEGACY_ASSET="mzimport-${OS}-${ARCH}.exe"
 else
   ASSET="${BINARY}-${OS}-${ARCH}"
+  LEGACY_ASSET="mzimport-${OS}-${ARCH}"
 fi
 
 # --- resolve version ---
@@ -169,7 +171,17 @@ trap cleanup EXIT INT TERM
 
 info "Installing ${BINARY} ${VERSION} (${OS}/${ARCH})"
 info "Downloading ${ASSET}..."
-curl -fL --progress-bar -o "$TMP/$ASSET" "$ASSET_URL" || die "download failed: $ASSET_URL"
+if ! curl -fL --progress-bar -o "$TMP/$ASSET" "$ASSET_URL" 2>/dev/null; then
+  # Fallback for older releases that used the mzimport-* name.
+  if [ "$ASSET" != "$LEGACY_ASSET" ]; then
+    warn " ${ASSET} not found, trying ${LEGACY_ASSET}..."
+    ASSET="$LEGACY_ASSET"
+    ASSET_URL="${BASE_URL}/${ASSET}"
+    curl -fL --progress-bar -o "$TMP/$ASSET" "$ASSET_URL" || die "download failed: $ASSET_URL"
+  else
+    die "download failed: $ASSET_URL"
+  fi
+fi
 
 # --- verify checksum (best effort but fail if checksums file exists) ---
 if curl -fsSL -o "$TMP/SHA256SUMS" "$SUMS_URL" 2>/dev/null; then

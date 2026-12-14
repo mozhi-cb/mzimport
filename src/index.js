@@ -13,7 +13,7 @@ import {
   moduleNameFrom,
 } from "./templates.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 function printHelp() {
   const ids = templateIds().join(", ");
@@ -21,14 +21,16 @@ function printHelp() {
 ${banner()}
 
 Usage:
-  mzimport                       Interactive template picker
-  mzimport init [name]           Interactive init (name optional)
-  mzimport init <name> -t <tpl>  Non-interactive init
-  mzimport list                  List available templates
-  mzimport --help                Show this help
-  mzimport --version             Show version
+  mpi                                  Interactive template picker
+  mpi init [name]                      Interactive init (name optional)
+  mpi init --name <name> -t <tpl>      Non-interactive init (one-line)
+  mpi --name <name> --template <tpl>   One-line create
+  mpi list                             List available templates
+  mpi --help                           Show this help
+  mpi --version                        Show version
 
 Options:
+  -n, --name <name>     Package name
   -t, --template <id>   Template id (${ids})
   -d, --dir <path>      Target directory (default: ./<name>)
       --here            Scaffold in the current directory (no subfolder)
@@ -38,12 +40,12 @@ Options:
   -v, --version         Show version
 
 Examples:
-  mzimport
-  mzimport init my-pkg
-  mzimport init my-pkg -t mz
-  mzimport init my-mod -t mz+c
-  mzimport init my-mod -t mz+rust --here
-  mzimport list
+  mpi
+  mpi init my-pkg
+  mpi init --name my-pkg --template mz
+  mpi --name my-pkg --template mz+c
+  mpi --name my-mod --template mz+rust --here
+  mpi list
 
 Templates:
 ${CATEGORIES.map((c) => `  ${c.id.padEnd(10)} ${c.hint}`).join("\n")}
@@ -94,6 +96,11 @@ function parseArgs(argv) {
       out.here = true;
     } else if (a === "--force") {
       out.force = true;
+    } else if (a === "--name" || a === "-n") {
+      i++;
+      out.name = args[i];
+    } else if (a.startsWith("--name=")) {
+      out.name = a.slice("--name=".length);
     } else if (a === "--template" || a === "-t") {
       i++;
       out.template = args[i];
@@ -228,7 +235,7 @@ async function runInit(opts) {
   // Validate provided template early.
   if (template && !templateById(template)) {
     throw new Error(
-      `Unknown template '${template}'. Run 'mzimport list' to see options.`,
+      `Unknown template '${template}'. Run 'mpi list' to see options.`,
     );
   }
 
@@ -238,7 +245,7 @@ async function runInit(opts) {
     if (!interactive) {
       // Non-interactive: require name + template; default to folder.
       if (!name) throw new Error("Missing package name. Usage: mzimport init <name> -t <template>");
-      if (!template) throw new Error("Missing template. Use -t <template>. Run 'mzimport list' to see options.");
+      if (!template) throw new Error("Missing template. Use -t <template>. Run 'mpi list' to see options.");
       where = where || "folder";
     } else {
       const answers = await interactiveInit(name);
@@ -253,7 +260,7 @@ async function runInit(opts) {
 
   if (!templateById(template)) {
     throw new Error(
-      `Unknown template '${template}'. Run 'mzimport list' to see options.`,
+      `Unknown template '${template}'. Run 'mpi list' to see options.`,
     );
   }
 
@@ -295,7 +302,7 @@ async function main() {
     opts = parseArgs(argv);
   } catch (err) {
     console.error(`Error: ${err.message}`);
-    console.error("Run 'mzimport --help' for usage.");
+    console.error("Run 'mpi --help' for usage.");
     process.exit(1);
   }
 
@@ -335,7 +342,7 @@ async function main() {
   }
 
   console.error(`Unknown command: ${opts.command}`);
-  console.error("Run 'mzimport --help' for usage.");
+  console.error("Run 'mpi --help' for usage.");
   process.exit(1);
 }
 

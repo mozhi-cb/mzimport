@@ -314,6 +314,6 @@ export function confirm({ message, initial = true }) {
 }
 
 export function banner() {
-  const line = cyan("mzimport");
+  const line = cyan("mpi");
   return `${line} ${dim("- Mozhi package template initializer")}`;
 }
