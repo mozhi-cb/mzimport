@@ -1,8 +1,10 @@
-# mzimport
+# mzimport (`mpi`)
 
-`mzimport` is a small CLI that scaffolds **Mozhi package** templates.
+`mpi` (**M**ozhi **P**ackage **I**nit) is a small CLI that scaffolds **Mozhi package** templates.
 
 It gives you an interactive picker (up/down + enter) for common Mozhi project layouts — pure Mozhi, or Mozhi mixed with C/C++/Rust/Go/Python/JS — then creates a ready-to-edit project (or initializes the current folder).
+
+> The binary/command name is `mpi`. The package repo is `mzimport`.
 
 ## Install
 
@@ -15,10 +17,10 @@ curl -fsSL https://raw.githubusercontent.com/mozhi-cb/mzimport/main/install.sh |
 Install a specific version:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mozhi-cb/mzimport/main/install.sh | sh -s -- --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/mozhi-cb/mzimport/main/install.sh | sh -s -- --version v0.2.0
 ```
 
-The installer detects your OS/arch, downloads the release binary, verifies its SHA-256 checksum, and installs it to `~/.local/bin`.
+The installer detects your OS/arch, downloads the release binary, verifies its SHA-256 checksum, and installs `mpi` to `~/.local/bin`.
 
 ### With Bun
 
@@ -29,7 +31,7 @@ bun install -g github:mozhi-cb/mzimport
 Or run once without installing:
 
 ```sh
-bunx github:mozhi-cb/mzimport init my-pkg
+bunx github:mozhi-cb/mzimport --name my-pkg --template mz
 ```
 
 ### With npm
@@ -49,19 +51,20 @@ node src/index.js --help
 ## Usage
 
 ```sh
-mzimport                         # interactive
-mzimport init                    # interactive
-mzimport init my-pkg             # interactive (name prefilled)
-mzimport init my-pkg -t mz+c     # non-interactive
-mzimport init my-pkg -t mz+rust --here
-mzimport list                    # list templates
-mzimport --help
+mpi                                      # interactive
+mpi init my-pkg                          # interactive (name prefilled)
+mpi init --name my-pkg --template mz     # one-line create
+mpi --name my-pkg --template mz+c        # one-line create
+mpi --name my-mod --template mz+rust --here
+mpi list                                 # list templates
+mpi --help
 ```
 
 ### Options
 
 | Option | Meaning |
 | --- | --- |
+| `-n, --name <name>` | Package name |
 | `-t, --template <id>` | Template id (see below) |
 | `-d, --dir <path>` | Target directory (default: `./<name>`) |
 | `--here` | Scaffold in the current directory |
@@ -84,8 +87,8 @@ mzimport --help
 ### Interactive flow
 
 ```text
-$ mzimport
-mzimport - Mozhi package template initializer
+$ mpi
+mpi - Mozhi package template initializer
 
 ? Package name: my-mod
 ? Template / category: (up/down, enter)
@@ -133,12 +136,12 @@ A Mozhi package with a companion `python/` or `js/` tooling folder alongside the
 
 ## Release (maintainers)
 
-Pushing a `v*` tag builds standalone binaries (linux/darwin, x64/arm64, windows x64) and publishes a GitHub Release with SHA-256 checksums:
+Pushing a `v*` tag builds standalone `mpi` binaries (linux/darwin, x64/arm64, windows x64) and publishes a GitHub Release with SHA-256 checksums:
 
 ```sh
 # bump version in package.json and src/index.js, then:
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 The release workflow (`.github/workflows/release.yml`) compiles the CLI with `bun build --compile` and uploads the assets. The `install.sh` script downloads the matching asset for the user's platform.

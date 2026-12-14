@@ -1,10 +1,11 @@
 {
   "name": "mzimport",
-  "version": "0.1.0",
-  "description": "Mozhi package template initializer - scaffold mz, mz+rust, mz+py, mz+cpp, mz+js and more",
+  "version": "0.2.0",
+  "description": "mpi (Mozhi Package Init) - scaffold Mozhi package templates (mz, mz+rust, mz+py, mz+cpp, mz+js and more)",
   "type": "module",
   "license": "Apache-2.0",
   "bin": {
+    "mpi": "src/index.js",
     "mzimport": "src/index.js"
   },
   "files": [
@@ -27,7 +28,9 @@
     "template",
     "scaffold",
     "cli",
-    "package"
+    "package",
+    "mpi",
+    "init"
   ],
   "repository": {
     "type": "git",
