@@ -16,12 +16,14 @@ import {
   DEFAULT_REPO_DIR,
   DEFAULT_TEMPLATE,
   PACKAGE_VERSION_START,
+  checkMpkgRepo,
+  importPackage,
   parsePackageList,
   scaffoldMultiPackage,
   validatePackageNames,
 } from "./mpkg.js";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 
 function printHelp() {
   const ids = templateIds().join(", ");
@@ -29,12 +31,15 @@ function printHelp() {
 ${banner()}
 
 Usage:
-  mpi                                  Interactive template picker
+  mpi                                  Interactive: pick single package or multi-package repo
   mpi init [name]                      Interactive init (name optional)
   mpi init --name <name> -t <tpl>      Non-interactive init (one-line)
   mpi --name <name> --template <tpl>   One-line create
+  mpi init --mpkg                      Interactive multi-package init (pick names + template)
   mpi init --mpkg <a,b,c>              Multi-package repo (shared template)
   mpi init my-repo --mpkg <a,b,c>      Multi-package repo named ./my-repo
+  mpi import <pkg-path>                Import an existing package into a multi-package repo
+  mpi check [repo-path]                Validate a multi-package repo (default: current dir)
   mpi list                             List available templates
   mpi --help                           Show this help
   mpi --version                        Show version
@@ -42,11 +47,10 @@ Usage:
 Options:
   -n, --name <name>     Package name (or repo name for --mpkg)
   -t, --template <id>   Template id (${ids}); default for --mpkg: ${DEFAULT_TEMPLATE}
-      --mpkg <a,b,c>    Scaffold a multi-package repo with these packages
-                        (comma-separated; each gets packages/<name>/ with
-                        mozhi.toml, src/, tests/, examples/; released via
-                        <pkg>.v<semver> tags)
-  -d, --dir <path>      Target directory (default: ./<name>)
+      --mpkg [a,b,c]    Multi-package repo; with no list, asks interactively (TTY)
+      --move            mpi import: move the source package instead of copying
+      --dry-run         Validate and print the plan WITHOUT writing anything
+  -d, --dir <path>      Target directory / repo root (default: ./<name> or .)
       --here            Scaffold in the current directory (no subfolder)
       --force           Allow writing into a non-empty directory
       --no-color        Disable color (also respects NO_COLOR)
@@ -61,6 +65,10 @@ Examples:
   mpi --name my-mod --template mz+rust --here
   mpi init --mpkg calendar,encoding,mathx
   mpi init my-repo --mpkg calendar,encoding,mathx -t mz+rust
+  mpi init --mpkg                    # interactive: asks for package names + template
+  mpi import ./calendar --dir ./my-repo
+  mpi import ./calendar --dir ./my-repo --move --dry-run
+  mpi check ./my-repo
   mpi list
 
 Templates:
@@ -91,6 +99,8 @@ function parseArgs(argv) {
     dir: null,
     here: false,
     force: false,
+    move: false,
+    dryRun: false,
     help: false,
     version: false,
   };
@@ -113,6 +123,10 @@ function parseArgs(argv) {
       out.here = true;
     } else if (a === "--force") {
       out.force = true;
+    } else if (a === "--move") {
+      out.move = true;
+    } else if (a === "--dry-run") {
+      out.dryRun = true;
     } else if (a === "--name" || a === "-n") {
       i++;
       out.name = args[i];
@@ -125,7 +139,10 @@ function parseArgs(argv) {
       out.template = a.slice("--template=".length);
     } else if (a === "--mpkg") {
       i++;
-      out.mpkg = args[i];
+      // `--mpkg` with no following value (or followed by another flag) means
+      // "ask interactively" — an empty-string sentinel; null means absent.
+      out.mpkg = i < args.length && !args[i].startsWith("-") ? args[i] : "";
+      if (out.mpkg === "") i--;
     } else if (a.startsWith("--mpkg=")) {
       out.mpkg = a.slice("--mpkg=".length);
     } else if (a === "--dir" || a === "-d") {
@@ -240,34 +257,108 @@ function summarizeMpkgNextSteps(names, templateId, targetDir, usedHere) {
   return lines.join("\n");
 }
 
-function runMpkgInit(opts) {
-  // Multi-package scaffold is intentionally non-interactive: everything is
-  // derived from the one-line arguments (--mpkg names, shared --template).
-  const names = parsePackageList(opts.mpkg);
+function mpkgTargetDir(opts) {
+  if (opts.here) {
+    return { targetDir: process.cwd(), usedHere: true };
+  }
+  if (opts.dir) {
+    const targetDir = path.resolve(process.cwd(), opts.dir);
+    return { targetDir, usedHere: path.resolve(targetDir) === path.resolve(process.cwd()) };
+  }
+  return { targetDir: path.resolve(process.cwd(), opts.name || DEFAULT_REPO_DIR), usedHere: false };
+}
+
+function summarizeDryRun(files, targetDir, action) {
+  const lines = [];
+  lines.push("");
+  lines.push(`Dry run (${action}) — nothing was written. Plan for ${targetDir}:`);
+  lines.push(`  ${files.length} file${files.length === 1 ? "" : "s"} would be written:`);
+  const shown = [...files.keys()].slice(0, 40);
+  for (const rel of shown) {
+    lines.push(`    + ${rel}`);
+  }
+  if (files.size > shown.length) {
+    lines.push(`    ... and ${files.size - shown.length} more`);
+  }
+  lines.push("");
+  lines.push("Re-run without --dry-run to create these files.");
+  return lines.join("\n");
+}
+
+function summarizeImportNextSteps(result, repoDir) {
+  const lines = [];
+  lines.push("");
+  lines.push(
+    `Imported ${result.name} (version ${result.version}, ${result.kind}) into ${repoDir}/packages/${result.name}${result.moved ? " (moved)" : ""}`,
+  );
+  lines.push(`  ${result.files.length} file${result.files.length === 1 ? "" : "s"} copied`);
+  lines.push("");
+  lines.push("Release this package when ready:");
+  lines.push(`  git tag ${result.name}.v${result.version} && git push origin ${result.name}.v${result.version}`);
+  lines.push("");
+  lines.push("Validate the repo any time: mpi check " + repoDir);
+  return lines.join("\n");
+}
+
+async function runMpkgInit(opts) {
+  // Interactive mode: `mpi init --mpkg` with NO list (empty-string sentinel).
+  // Asks for the package names (text) and the shared template (down/up select).
+  let mpkgSpec = opts.mpkg;
+  let templateId = opts.template || DEFAULT_TEMPLATE;
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+
+  if (mpkgSpec === "") {
+    if (!interactive) {
+      throw new Error(
+        "Missing package list after --mpkg (interactive prompts need a TTY). Example: --mpkg calendar,encoding,mathx",
+      );
+    }
+    console.log(banner());
+    console.log("");
+    const namesAnswer = await text({
+      message: "Package names (comma-separated):",
+      initial: "",
+      validate: (v) => {
+        try {
+          const list = parsePackageList(v);
+          return validatePackageNames(list);
+        } catch (err) {
+          return err.message;
+        }
+      },
+    });
+    mpkgSpec = namesAnswer;
+    templateId = await select({
+      message: "Shared template:",
+      choices: CATEGORIES.map((c) => ({
+        label: c.id,
+        value: c.id,
+        hint: `- ${c.hint}`,
+      })),
+      initial: 0,
+    });
+  }
+
+  const names = parsePackageList(mpkgSpec);
   const listErr = validatePackageNames(names);
   if (listErr) throw new Error(listErr);
 
-  const templateId = opts.template || DEFAULT_TEMPLATE;
   if (!templateById(templateId)) {
     throw new Error(`Unknown template '${templateId}'. Run 'mpi list' to see options.`);
   }
 
-  let targetDir;
-  let usedHere = false;
-  if (opts.here) {
-    targetDir = process.cwd();
-    usedHere = true;
-  } else if (opts.dir) {
-    targetDir = path.resolve(process.cwd(), opts.dir);
-    usedHere = path.resolve(targetDir) === path.resolve(process.cwd());
-  } else {
-    targetDir = path.resolve(process.cwd(), opts.name || DEFAULT_REPO_DIR);
-  }
+  const { targetDir, usedHere } = mpkgTargetDir(opts);
 
   // Generate the ENTIRE repo in memory (validates every name via
   // validatePackageNames inside scaffoldMultiPackage) before touching disk.
   const repoName = opts.name || path.basename(targetDir);
   const files = scaffoldMultiPackage({ names, templateId, repoName });
+
+  if (opts.dryRun) {
+    console.log(summarizeDryRun(files, targetDir, "mpi init --mpkg"));
+    return;
+  }
+
   const written = writeFiles(targetDir, files, Boolean(opts.force));
 
   console.log("");
@@ -276,6 +367,100 @@ function runMpkgInit(opts) {
     console.log(`  + ${f}`);
   }
   console.log(summarizeMpkgNextSteps(names, templateId, targetDir, usedHere));
+}
+
+function resolveImportRepoDir(opts) {
+  if (opts.dir) return path.resolve(process.cwd(), opts.dir);
+  const cwd = process.cwd();
+  if (fs.existsSync(path.join(cwd, "package.yml"))) return cwd;
+  throw new Error(
+    "No multi-package repository found in the current directory (package.yml missing). Pass --dir <repo-root> or run from the repo root.",
+  );
+}
+
+async function runImport(opts) {
+  let srcPath = opts.name; // first positional argument of `mpi import`
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+
+  if (!srcPath) {
+    if (!interactive) {
+      throw new Error("Missing package path. Usage: mpi import <pkg-path> [--dir <repo-root>]");
+    }
+    console.log(banner());
+    console.log("");
+    srcPath = await text({
+      message: "Path of the package to import:",
+      initial: "",
+      validate: (v) => {
+        const p = v.trim();
+        if (!p) return "Path is required.";
+        if (!fs.existsSync(p)) return "Path does not exist.";
+        if (!fs.statSync(p).isDirectory()) return "Path is not a directory.";
+        if (!fs.existsSync(path.join(p, "mozhi.toml"))) return "Not a Mozhi package (mozhi.toml missing).";
+        return null;
+      },
+    });
+    srcPath = srcPath.trim();
+  }
+
+  const repoDir = resolveImportRepoDir(opts);
+  const result = importPackage({
+    repoDir,
+    srcDir: srcPath,
+    move: Boolean(opts.move),
+    dryRun: Boolean(opts.dryRun),
+  });
+
+  if (result.dryRun) {
+    const lines = [];
+    lines.push("");
+    lines.push(`Dry run (mpi import) — nothing was written.`);
+    lines.push(`  Would import: ${result.name} (version ${result.version}, kind: ${result.kind})`);
+    lines.push(`  Into:         ${repoDir}/packages/${result.name}`);
+    lines.push(`  Files:        ${result.files.length} would be copied`);
+    for (const rel of result.files.slice(0, 20)) {
+      lines.push(`    + ${rel}`);
+    }
+    if (result.files.length > 20) {
+      lines.push(`    ... and ${result.files.length - 20} more`);
+    }
+    console.log(lines.join("\n"));
+    return;
+  }
+
+  console.log(summarizeImportNextSteps(result, repoDir));
+}
+
+function runCheck(opts) {
+  const repoDir = path.resolve(process.cwd(), opts.dir || opts.name || ".");
+  const report = checkMpkgRepo(repoDir);
+
+  const lines = [];
+  lines.push("");
+  lines.push(`Checking multi-package repository: ${repoDir}`);
+  if (report.repoIssues.length > 0) {
+    for (const issue of report.repoIssues) {
+      lines.push(`  ! ${issue}`);
+    }
+  }
+  for (const pkg of report.packages) {
+    if (pkg.issues.length === 0) {
+      lines.push(`  ok  ${pkg.name}  ${pkg.version ?? "(no version)"}  (${pkg.path})`);
+    } else {
+      lines.push(`  !!  ${pkg.name}  (${pkg.path})`);
+      for (const issue of pkg.issues) {
+        lines.push(`       - ${issue}`);
+      }
+    }
+  }
+  lines.push("");
+  if (report.ok) {
+    lines.push(`All ${report.packages.length} package${report.packages.length === 1 ? "" : "s"} valid.`);
+  } else {
+    lines.push("Repository has issues (see above). Exit code 1.");
+  }
+  console.log(lines.join("\n"));
+  if (!report.ok) process.exitCode = 1;
 }
 
 async function interactiveInit(prefilledName) {
@@ -406,20 +591,55 @@ async function main() {
   }
 
   if (opts.command === "init" || opts.command === "create" || opts.command === "new") {
-    if (opts.mpkg) {
-      runMpkgInit(opts);
+    if (opts.mpkg !== null) {
+      await runMpkgInit(opts);
       return;
     }
     await runInit(opts);
     return;
   }
 
+  if (opts.command === "import" || opts.command === "add") {
+    if (opts.mpkg !== null) {
+      throw new Error("--mpkg cannot be combined with 'mpi import'.");
+    }
+    await runImport(opts);
+    return;
+  }
+
+  if (opts.command === "check" || opts.command === "verify") {
+    if (opts.mpkg !== null) {
+      throw new Error("--mpkg cannot be combined with 'mpi check'.");
+    }
+    runCheck(opts);
+    return;
+  }
+
   if (!opts.command) {
-    if (opts.mpkg) {
-      runMpkgInit(opts);
+    if (opts.mpkg !== null) {
+      await runMpkgInit(opts);
       return;
     }
-    // No command: default to interactive init.
+    // No command: interactive dispatch (single package vs multi-package repo)
+    // when on a TTY; otherwise fall through to single-package init.
+    if (process.stdin.isTTY && process.stdout.isTTY && !opts.name && !opts.template) {
+      console.log(banner());
+      console.log("");
+      const kind = await select({
+        message: "What do you want to create?",
+        choices: [
+          { label: "Single package", value: "single", hint: "- one Mozhi package (template picker)" },
+          { label: "Multi-package repo", value: "multi", hint: "- several packages under packages/ (--mpkg)" },
+        ],
+        initial: 0,
+      });
+      if (kind === "multi") {
+        await runMpkgInit({ ...opts, mpkg: "" });
+        return;
+      }
+      await runInit(opts);
+      return;
+    }
     await runInit(opts);
     return;
   }
@@ -429,8 +649,8 @@ async function main() {
   if (!opts.command.startsWith("-")) {
     opts.name = opts.name || opts.command;
     opts.command = "init";
-    if (opts.mpkg) {
-      runMpkgInit(opts);
+    if (opts.mpkg !== null) {
+      await runMpkgInit(opts);
       return;
     }
     await runInit(opts);

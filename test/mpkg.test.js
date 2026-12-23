@@ -7,9 +7,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  IMPORT_EXCLUDE_DIRS,
   MAX_PACKAGES,
+  checkMpkgRepo,
+  importPackage,
   parsePackageList,
   parsePackageTag,
+  readRootManifest,
+  readTomlIdentity,
   scaffoldMultiPackage,
   validatePackageNames,
 } from "../src/mpkg.js";
@@ -249,7 +254,282 @@ test("unknown shared template fails without writing anything", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("mpi --version reports 0.3.0", () => {
+test("mpi --version reports 0.4.0", () => {
   const out = execFileSync(process.execPath, [CLI, "--version"], { encoding: "utf8" });
-  assert.equal(out.trim(), "0.3.0");
+  assert.equal(out.trim(), "0.4.0");
+});
+
+// --- readRootManifest / readTomlIdentity ---
+
+test("readRootManifest parses a generated package.yml", () => {
+  const dir = tmpdir();
+  const files = scaffoldMultiPackage({ names: ["alpha", "beta"], templateId: "mz", repoName: "r" });
+  fs.writeFileSync(path.join(dir, "package.yml"), files.get("package.yml"), "utf8");
+  const manifest = readRootManifest(dir);
+  assert.equal(manifest.type, "multi-package");
+  assert.deepEqual(
+    manifest.packages.map((p) => ({ name: p.name, path: p.path, version: p.version })),
+    [
+      { name: "alpha", path: "packages/alpha", version: "0.1.0" },
+      { name: "beta", path: "packages/beta", version: "0.1.0" },
+    ],
+  );
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("readRootManifest rejects missing file and non-multi-package manifests", () => {
+  const dir = tmpdir();
+  assert.throws(() => readRootManifest(dir), /Not a multi-package repository/);
+  fs.writeFileSync(path.join(dir, "package.yml"), "type: single\n");
+  assert.throws(() => readRootManifest(dir), /does not declare 'type: multi-package'/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("readTomlIdentity reads name/version and detects mzx kind", () => {
+  const dir = tmpdir();
+  const files = scaffoldMultiPackage({ names: ["nat"], templateId: "mz+rust", repoName: "r" });
+  const tomlPath = path.join(dir, "mozhi.toml");
+  fs.writeFileSync(tomlPath, files.get("packages/nat/mozhi.toml"), "utf8");
+  const identity = readTomlIdentity(tomlPath);
+  assert.equal(identity.name, "nat");
+  assert.equal(identity.version, "0.1.0");
+  assert.equal(identity.kind, "mzx");
+  const libFiles = scaffoldMultiPackage({ names: ["libx"], templateId: "mz", repoName: "r" });
+  fs.writeFileSync(tomlPath, libFiles.get("packages/libx/mozhi.toml"), "utf8");
+  assert.equal(readTomlIdentity(tomlPath).kind, "source");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// --- importPackage ---
+
+function makeRepo(dir, names = ["a", "b"], templateId = "mz") {
+  const repo = path.join(dir, "repo");
+  const files = scaffoldMultiPackage({ names, templateId, repoName: "repo" });
+  for (const [rel, content] of files.entries()) {
+    const abs = path.join(repo, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, "utf8");
+  }
+  return repo;
+}
+
+function makeSource(dir, name, version = "1.2.3") {
+  const src = path.join(dir, name);
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(
+    path.join(src, "mozhi.toml"),
+    `[package]\nname = "${name}"\nversion = "${version}"\ndescription = "imported"\nmain = "src/main.mz"\ntype = "library"\n\n[dependencies]\n`,
+    "utf8",
+  );
+  fs.mkdirSync(path.join(src, "src"), { recursive: true });
+  fs.writeFileSync(path.join(src, "src", "main.mz"), `echo("hello from ${name}")\n`, "utf8");
+  fs.mkdirSync(path.join(src, "build"), { recursive: true });
+  fs.writeFileSync(path.join(src, "build", "junk.o"), "binary junk", "utf8");
+  fs.mkdirSync(path.join(src, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(src, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+  return src;
+}
+
+test("importPackage copies files, excludes junk dirs and updates the manifest", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a", "b"]);
+  const src = makeSource(dir, "calendar");
+  const result = importPackage({ repoDir: repo, srcDir: src });
+  assert.equal(result.name, "calendar");
+  assert.equal(result.version, "1.2.3");
+  assert.equal(result.kind, "source");
+  assert.ok(fs.existsSync(path.join(repo, "packages", "calendar", "mozhi.toml")));
+  assert.ok(fs.existsSync(path.join(repo, "packages", "calendar", "src", "main.mz")));
+  assert.ok(!fs.existsSync(path.join(repo, "packages", "calendar", "build")), "build/ must be excluded");
+  assert.ok(!fs.existsSync(path.join(repo, "packages", "calendar", ".git")), ".git/ must be excluded");
+  const manifest = readRootManifest(repo);
+  const calendar = manifest.packages.find((p) => p.name === "calendar");
+  assert.ok(calendar, "manifest must list the imported package");
+  assert.equal(calendar.version, "1.2.3");
+  assert.equal(calendar.path, "packages/calendar");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("importPackage rejects duplicates, missing toml, and in-repo sources without writing", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a", "b"]);
+
+  // Set up all rejection scenarios first...
+  // Duplicate name (registered in the manifest).
+  const dup = makeSource(dir, "a");
+  // Duplicate directory collision (dir exists but not registered).
+  const collision = makeSource(dir, "b2");
+  fs.mkdirSync(path.join(repo, "packages", "b2"), { recursive: true });
+  // Not a package (no mozhi.toml).
+  const notPkg = path.join(dir, "notpkg");
+  fs.mkdirSync(notPkg);
+  // Source inside the repository itself.
+  const inside = path.join(repo, "stray");
+  fs.mkdirSync(inside);
+  fs.writeFileSync(path.join(inside, "mozhi.toml"), '[package]\nname = "stray"\nversion = "0.1.0"\n');
+
+  // ...then snapshot, so only a buggy import (not this setup) can fail the compare.
+  const before = fs.readdirSync(repo, { recursive: true }).sort().join("\n");
+
+  assert.throws(() => importPackage({ repoDir: repo, srcDir: dup }), /already registered/);
+  assert.throws(() => importPackage({ repoDir: repo, srcDir: collision }), /Directory already exists/);
+  assert.throws(() => importPackage({ repoDir: repo, srcDir: notPkg }), /mozhi\.toml/);
+  assert.throws(() => importPackage({ repoDir: repo, srcDir: inside }), /already inside the repository/);
+
+  const after = fs.readdirSync(repo, { recursive: true }).sort().join("\n");
+  assert.equal(after, before, "failed imports must leave the repository untouched");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("importPackage --move removes the source after a verified copy", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a"]);
+  const src = makeSource(dir, "moved");
+  const result = importPackage({ repoDir: repo, srcDir: src, move: true });
+  assert.equal(result.moved, true);
+  assert.ok(fs.existsSync(path.join(repo, "packages", "moved", "mozhi.toml")));
+  assert.equal(fs.existsSync(src), false, "source directory must be gone after --move");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("importPackage dry run validates and writes nothing", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a"]);
+  const src = makeSource(dir, "dry");
+  const before = fs.readFileSync(path.join(repo, "package.yml"), "utf8");
+  const result = importPackage({ repoDir: repo, srcDir: src, dryRun: true });
+  assert.equal(result.dryRun, true);
+  assert.equal(result.name, "dry");
+  assert.ok(result.files.includes("mozhi.toml"));
+  assert.ok(!fs.existsSync(path.join(repo, "packages", "dry")), "dry run must not create the package dir");
+  assert.equal(fs.readFileSync(path.join(repo, "package.yml"), "utf8"), before, "manifest unchanged");
+  assert.equal(fs.existsSync(src), true, "source untouched");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// --- checkMpkgRepo ---
+
+test("checkMpkgRepo validates a freshly scaffolded repo", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a", "b"]);
+  const report = checkMpkgRepo(repo);
+  assert.equal(report.ok, true);
+  assert.equal(report.packages.length, 2);
+  for (const p of report.packages) assert.deepEqual(p.issues, []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("checkMpkgRepo detects broken packages", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a", "b"]);
+  // 1. missing mozhi.toml
+  fs.rmSync(path.join(repo, "packages", "a", "mozhi.toml"));
+  let report = checkMpkgRepo(repo);
+  assert.equal(report.ok, false);
+  const a = report.packages.find((p) => p.name === "a");
+  assert.ok(a.issues.some((i) => /mozhi\.toml missing/.test(i)));
+
+  // 2. manifest name mismatch
+  fs.writeFileSync(
+    path.join(repo, "packages", "a", "mozhi.toml"),
+    '[package]\nname = "not-a"\nversion = "0.1.0"\ntype = "library"\n',
+    "utf8",
+  );
+  report = checkMpkgRepo(repo);
+  assert.equal(report.ok, false);
+  assert.ok(
+    report.packages
+      .find((p) => p.name === "a")
+      .issues.some((i) => /mozhi\.toml name 'not-a' != manifest name 'a'/.test(i)),
+  );
+
+  // 3. bad version + duplicate name in manifest
+  fs.writeFileSync(
+    path.join(repo, "package.yml"),
+    "type: multi-package\n\npackages:\n  - name: a\n    path: packages/a\n    version: 1.0\n  - name: a\n    path: packages/a\n    version: 0.1.0\n  - name: b\n    path: packages/b\n    version: 0.1.0\n",
+    "utf8",
+  );
+  report = checkMpkgRepo(repo);
+  assert.equal(report.ok, false);
+  assert.ok(report.packages.filter((p) => p.name === "a").length === 2);
+  assert.ok(report.packages[0].issues.some((i) => /not MAJOR.MINOR.PATCH/.test(i)));
+  assert.ok(report.packages[1].issues.some((i) => /duplicate name/.test(i)));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// --- CLI: import / check / dry-run / interactive fallback ---
+
+test("mpi import end-to-end (CLI)", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a"]);
+  const src = makeSource(dir, "cliimp");
+  execFileSync(process.execPath, [CLI, "import", src, "--dir", repo], { cwd: dir, encoding: "utf8" });
+  assert.ok(fs.existsSync(path.join(repo, "packages", "cliimp", "mozhi.toml")));
+  const check = spawnSync(process.execPath, [CLI, "check", repo], { cwd: dir, encoding: "utf8" });
+  assert.equal(check.status, 0, check.stderr + check.stdout);
+  assert.match(check.stdout, /All 2 packages valid/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("mpi import without a path fails cleanly when not on a TTY", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a"]);
+  const r = spawnSync(process.execPath, [CLI, "import", "--dir", repo], { cwd: dir, encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Missing package path/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("mpi import --dry-run writes nothing (CLI)", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a"]);
+  const src = makeSource(dir, "drycli");
+  const before = fs.readFileSync(path.join(repo, "package.yml"), "utf8");
+  const r = execFileSync(process.execPath, [CLI, "import", src, "--dir", repo, "--dry-run"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.match(r, /Dry run \(mpi import\)/);
+  assert.match(r, /Would import: drycli/);
+  assert.equal(fs.readFileSync(path.join(repo, "package.yml"), "utf8"), before);
+  assert.ok(!fs.existsSync(path.join(repo, "packages", "drycli")));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("mpi check reports exit code 1 for a broken repo (CLI)", () => {
+  const dir = tmpdir();
+  const repo = makeRepo(dir, ["a"]);
+  fs.rmSync(path.join(repo, "packages", "a", "mozhi.toml"));
+  const r = spawnSync(process.execPath, [CLI, "check", repo], { cwd: dir, encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /mozhi\.toml missing/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("mpi init --mpkg without a list fails cleanly when not on a TTY", () => {
+  const dir = tmpdir();
+  const r = spawnSync(process.execPath, [CLI, "init", "--mpkg"], { cwd: dir, encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Missing package list/);
+  assert.equal(fs.existsSync(path.join(dir, "mpkg")), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("mpi init --mpkg --dry-run prints the plan and writes nothing", () => {
+  const dir = tmpdir();
+  const r = execFileSync(process.execPath, [CLI, "init", "--mpkg", "x,y", "--dry-run"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.match(r, /Dry run \(mpi init --mpkg\)/);
+  assert.match(r, /package\.yml/);
+  assert.match(r, /packages\/x\/mozhi\.toml/);
+  assert.equal(fs.existsSync(path.join(dir, "mpkg")), false, "dry run must not create the repo");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("IMPORT_EXCLUDE_DIRS covers build artifacts and VCS metadata", () => {
+  for (const d of ["build", "dist", "target", "node_modules", "__pycache__", ".git"]) {
+    assert.ok(IMPORT_EXCLUDE_DIRS.has(d), `missing exclude for ${d}`);
+  }
 });
