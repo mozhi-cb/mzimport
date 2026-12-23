@@ -1,6 +1,6 @@
 {
   "name": "mzimport",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "mpi (Mozhi Package Init) - scaffold Mozhi package templates (mz, mz+rust, mz+py, mz+cpp, mz+js and more)",
   "type": "module",
   "license": "Apache-2.0",

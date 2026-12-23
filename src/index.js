@@ -12,8 +12,16 @@ import {
   validatePackageName,
   moduleNameFrom,
 } from "./templates.js";
+import {
+  DEFAULT_REPO_DIR,
+  DEFAULT_TEMPLATE,
+  PACKAGE_VERSION_START,
+  parsePackageList,
+  scaffoldMultiPackage,
+  validatePackageNames,
+} from "./mpkg.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 function printHelp() {
   const ids = templateIds().join(", ");
@@ -25,13 +33,19 @@ Usage:
   mpi init [name]                      Interactive init (name optional)
   mpi init --name <name> -t <tpl>      Non-interactive init (one-line)
   mpi --name <name> --template <tpl>   One-line create
+  mpi init --mpkg <a,b,c>              Multi-package repo (shared template)
+  mpi init my-repo --mpkg <a,b,c>      Multi-package repo named ./my-repo
   mpi list                             List available templates
   mpi --help                           Show this help
   mpi --version                        Show version
 
 Options:
-  -n, --name <name>     Package name
-  -t, --template <id>   Template id (${ids})
+  -n, --name <name>     Package name (or repo name for --mpkg)
+  -t, --template <id>   Template id (${ids}); default for --mpkg: ${DEFAULT_TEMPLATE}
+      --mpkg <a,b,c>    Scaffold a multi-package repo with these packages
+                        (comma-separated; each gets packages/<name>/ with
+                        mozhi.toml, src/, tests/, examples/; released via
+                        <pkg>.v<semver> tags)
   -d, --dir <path>      Target directory (default: ./<name>)
       --here            Scaffold in the current directory (no subfolder)
       --force           Allow writing into a non-empty directory
@@ -45,6 +59,8 @@ Examples:
   mpi init --name my-pkg --template mz
   mpi --name my-pkg --template mz+c
   mpi --name my-mod --template mz+rust --here
+  mpi init --mpkg calendar,encoding,mathx
+  mpi init my-repo --mpkg calendar,encoding,mathx -t mz+rust
   mpi list
 
 Templates:
@@ -71,6 +87,7 @@ function parseArgs(argv) {
     command: null,
     name: null,
     template: null,
+    mpkg: null,
     dir: null,
     here: false,
     force: false,
@@ -106,6 +123,11 @@ function parseArgs(argv) {
       out.template = args[i];
     } else if (a.startsWith("--template=")) {
       out.template = a.slice("--template=".length);
+    } else if (a === "--mpkg") {
+      i++;
+      out.mpkg = args[i];
+    } else if (a.startsWith("--mpkg=")) {
+      out.mpkg = a.slice("--mpkg=".length);
     } else if (a === "--dir" || a === "-d") {
       i++;
       out.dir = args[i];
@@ -171,13 +193,13 @@ function summarizeNextSteps(ctx, templateId, targetDir, usedHere) {
     lines.push("  mz run examples/demo.mz");
   } else if (templateId === "mz+c" || templateId === "mz+cpp") {
     lines.push("  mz pkg build --format mzx .");
-    lines.push("  mz pkg verify build/" + ctx.name + ".mzx");
+    lines.push("  mz pkg verify build/" + ctx.name + "-<platform>.mzx");
   } else if (templateId === "mz+rust") {
     lines.push("  mz pkg build --format mzx .");
-    lines.push("  mz pkg verify build/" + ctx.name + ".mzx");
+    lines.push("  mz pkg verify build/" + ctx.name + "-<platform>.mzx");
   } else if (templateId === "mz+go") {
     lines.push("  mz pkg build --format mzx .");
-    lines.push("  mz pkg verify build/" + ctx.name + ".mzx");
+    lines.push("  mz pkg verify build/" + ctx.name + "-<platform>.mzx");
   } else if (templateId === "mz+py") {
     lines.push("  mz test");
     lines.push("  python3 python/tool.py");
@@ -192,6 +214,68 @@ function summarizeNextSteps(ctx, templateId, targetDir, usedHere) {
   lines.push(`  git tag v${ctx.version}`);
   lines.push("  git push origin main --tags");
   return lines.join("\n");
+}
+
+function summarizeMpkgNextSteps(names, templateId, targetDir, usedHere) {
+  const rel = usedHere ? "." : `./${path.basename(targetDir)}`;
+  const lines = [];
+  lines.push("");
+  lines.push(`Created multi-package repo in ${rel} (${names.length} package${names.length === 1 ? "" : "s"}, template: ${templateId})`);
+  for (const n of names) {
+    lines.push(`  packages/${n}`);
+  }
+  lines.push("");
+  lines.push("Next steps:");
+  if (!usedHere) lines.push(`  cd ${path.basename(targetDir)}`);
+  lines.push(`  cd packages/${names[0]} && mz test   # each package is a standard Mozhi package`);
+  lines.push("");
+  lines.push(`Release (per package — independent versions, tag format <pkg>.v<semver>):`);
+  for (const n of names) {
+    lines.push(`  git tag ${n}.v${PACKAGE_VERSION_START} && git push origin ${n}.v${PACKAGE_VERSION_START}`);
+  }
+  lines.push("");
+  lines.push("A <pkg>.v* tag builds ONLY that package: <pkg>-<version>-<platform>.mzx for");
+  lines.push('native packages ([release] format = "mzx"), <pkg>-<version>-source.tar.gz for');
+  lines.push("library packages. See package.yml and the root README.md.");
+  return lines.join("\n");
+}
+
+function runMpkgInit(opts) {
+  // Multi-package scaffold is intentionally non-interactive: everything is
+  // derived from the one-line arguments (--mpkg names, shared --template).
+  const names = parsePackageList(opts.mpkg);
+  const listErr = validatePackageNames(names);
+  if (listErr) throw new Error(listErr);
+
+  const templateId = opts.template || DEFAULT_TEMPLATE;
+  if (!templateById(templateId)) {
+    throw new Error(`Unknown template '${templateId}'. Run 'mpi list' to see options.`);
+  }
+
+  let targetDir;
+  let usedHere = false;
+  if (opts.here) {
+    targetDir = process.cwd();
+    usedHere = true;
+  } else if (opts.dir) {
+    targetDir = path.resolve(process.cwd(), opts.dir);
+    usedHere = path.resolve(targetDir) === path.resolve(process.cwd());
+  } else {
+    targetDir = path.resolve(process.cwd(), opts.name || DEFAULT_REPO_DIR);
+  }
+
+  // Generate the ENTIRE repo in memory (validates every name via
+  // validatePackageNames inside scaffoldMultiPackage) before touching disk.
+  const repoName = opts.name || path.basename(targetDir);
+  const files = scaffoldMultiPackage({ names, templateId, repoName });
+  const written = writeFiles(targetDir, files, Boolean(opts.force));
+
+  console.log("");
+  console.log(`Scaffolded ${written.length} files:`);
+  for (const f of written) {
+    console.log(`  + ${f}`);
+  }
+  console.log(summarizeMpkgNextSteps(names, templateId, targetDir, usedHere));
 }
 
 async function interactiveInit(prefilledName) {
@@ -322,11 +406,19 @@ async function main() {
   }
 
   if (opts.command === "init" || opts.command === "create" || opts.command === "new") {
+    if (opts.mpkg) {
+      runMpkgInit(opts);
+      return;
+    }
     await runInit(opts);
     return;
   }
 
   if (!opts.command) {
+    if (opts.mpkg) {
+      runMpkgInit(opts);
+      return;
+    }
     // No command: default to interactive init.
     await runInit(opts);
     return;
@@ -337,6 +429,10 @@ async function main() {
   if (!opts.command.startsWith("-")) {
     opts.name = opts.name || opts.command;
     opts.command = "init";
+    if (opts.mpkg) {
+      runMpkgInit(opts);
+      return;
+    }
     await runInit(opts);
     return;
   }

@@ -234,8 +234,8 @@ ${buildNotes}
 ## Verify
 
 \`\`\`bash
-mz pkg verify build/${ctx.name}.mzx
-mz pkg inspect build/${ctx.name}.mzx
+mz pkg verify build/${ctx.name}-<platform>.mzx
+mz pkg inspect build/${ctx.name}-<platform>.mzx
 \`\`\`
 
 ## Install (from a release)
@@ -265,7 +265,7 @@ ${ctx.name}/
 ## Release
 
 1. Update version in \`mozhi.toml\` and \`CHANGELOG.md\`.
-2. Build and verify: \`mz pkg build --format mzx . && mz pkg verify build/${ctx.name}.mzx\`.
+2. Build and verify: \`mz pkg build --format mzx . && mz pkg verify build/${ctx.name}-<platform>.mzx\`.
 3. Tag the release (\`v${ctx.version}\`) and publish with the release workflow.
 4. Consumers install with \`mz i github:<owner>/${ctx.name}@v${ctx.version}\`.
 `;
@@ -364,8 +364,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mz pkg build --format mzx .
-mz pkg verify "build/${ctx.name}.mzx"
-mz pkg inspect "build/${ctx.name}.mzx" | grep -q "add"
+ART="$(ls build/*.mzx | head -n1)"
+mz pkg verify "$ART"
+mz pkg inspect "$ART" | grep -q "add"
 echo "ok: ${ctx.name} built and verified"
 `,
   );
@@ -439,8 +440,9 @@ extern "C" const mz_module_desc* mz_module_init(void) {
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mz pkg build --format mzx .
-mz pkg verify "build/${ctx.name}.mzx"
-mz pkg inspect "build/${ctx.name}.mzx" | grep -q "add"
+ART="$(ls build/*.mzx | head -n1)"
+mz pkg verify "$ART"
+mz pkg inspect "$ART" | grep -q "add"
 echo "ok: ${ctx.name} built and verified"
 `,
   );
@@ -571,6 +573,12 @@ pub struct MzModuleDesc {
     pub export_count: usize,
     pub exports: *const MzExport,
 }
+
+// MZ_EXPORTS / MZ_DESC below are 'static and never mutated after init, so
+// the raw pointers they contain are safe to share across threads. Without
+// these impls the statics fail to compile (E0277: *const not Sync).
+unsafe impl Sync for MzExport {}
+unsafe impl Sync for MzModuleDesc {}
 
 unsafe fn new_value(t: MzType) -> *mut MzValue {
     let v = Box::new(MzValue {
@@ -707,8 +715,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Requires: cargo + mz
 mz pkg build --format mzx .
-mz pkg verify "build/${ctx.name}.mzx"
-mz pkg inspect "build/${ctx.name}.mzx" | grep -q "add"
+ART="$(ls build/*.mzx | head -n1)"
+mz pkg verify "$ART"
+mz pkg inspect "$ART" | grep -q "add"
 echo "ok: ${ctx.name} built and verified"
 `,
   );
@@ -732,8 +741,8 @@ The \`[build]\` section uses \`language = "rust"\` (\`cargo build --release\`; t
 ## Verify
 
 \`\`\`bash
-mz pkg verify build/${ctx.name}.mzx
-mz pkg inspect build/${ctx.name}.mzx
+mz pkg verify build/${ctx.name}-<platform>.mzx
+mz pkg inspect build/${ctx.name}-<platform>.mzx
 \`\`\`
 
 ## Use from Mozhi
@@ -759,7 +768,7 @@ ${ctx.name}/
 ## Release
 
 1. Update version in \`mozhi.toml\` and \`CHANGELOG.md\`.
-2. Build and verify: \`mz pkg build --format mzx . && mz pkg verify build/${ctx.name}.mzx\`.
+2. Build and verify: \`mz pkg build --format mzx . && mz pkg verify build/${ctx.name}-<platform>.mzx\`.
 3. Tag the release (\`v${ctx.version}\`) and publish with the release workflow.
 4. Consumers install with \`mz i github:<owner>/${ctx.name}@v${ctx.version}\`.
 `,
@@ -873,8 +882,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Requires: go toolchain (CGO enabled) + mz
 mz pkg build --format mzx .
-mz pkg verify "build/${ctx.name}.mzx"
-mz pkg inspect "build/${ctx.name}.mzx" | grep -q "add"
+ART="$(ls build/*.mzx | head -n1)"
+mz pkg verify "$ART"
+mz pkg inspect "$ART" | grep -q "add"
 echo "ok: ${ctx.name} built and verified"
 `,
   );
@@ -898,8 +908,8 @@ The \`[build]\` section uses an explicit \`build_command\` (\`go build -buildmod
 ## Verify
 
 \`\`\`bash
-mz pkg verify build/${ctx.name}.mzx
-mz pkg inspect build/${ctx.name}.mzx
+mz pkg verify build/${ctx.name}-<platform>.mzx
+mz pkg inspect build/${ctx.name}-<platform>.mzx
 \`\`\`
 
 ## Use from Mozhi
@@ -926,7 +936,7 @@ ${ctx.name}/
 ## Release
 
 1. Update version in \`mozhi.toml\` and \`CHANGELOG.md\`.
-2. Build and verify: \`mz pkg build --format mzx . && mz pkg verify build/${ctx.name}.mzx\`.
+2. Build and verify: \`mz pkg build --format mzx . && mz pkg verify build/${ctx.name}-<platform>.mzx\`.
 3. Tag the release (\`v${ctx.version}\`) and publish with the release workflow.
 4. Consumers install with \`mz i github:<owner>/${ctx.name}@v${ctx.version}\`.
 `,
