@@ -58,6 +58,13 @@ jobs:
           ./dist/${{ matrix.artifact }} init --mpkg smoka,smokb --dir /tmp/smoke-mpkg
           test -f /tmp/smoke-mpkg/package.yml
           test -f /tmp/smoke-mpkg/packages/smoka/mozhi.toml
+          ./dist/${{ matrix.artifact }} check /tmp/smoke-mpkg
+          ./dist/${{ matrix.artifact }} init --mpkg a,b --dry-run >/dev/null
+          # mpi import: scaffold a standalone package, then import it into the repo
+          ./dist/${{ matrix.artifact }} init --name smokc --template mz --dir /tmp/smoke-src-pkg
+          ./dist/${{ matrix.artifact }} import /tmp/smoke-src-pkg --dir /tmp/smoke-mpkg
+          test -f /tmp/smoke-mpkg/packages/smokc/mozhi.toml
+          ./dist/${{ matrix.artifact }} check /tmp/smoke-mpkg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
